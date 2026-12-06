@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>粒子爱心 · Particle Heart</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #050008; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+  .hint {
+    position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%);
+    font: 13px/1.6 "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    letter-spacing: .32em; color: rgba(255, 190, 215, .55);
+    text-shadow: 0 0 14px rgba(255, 60, 140, .55);
+    user-select: none; pointer-events: none; white-space: nowrap;
+    animation: hintIn 2.4s ease .6s both;
+  }
+  @keyframes hintIn {
+    from { opacity: 0; transform: translate(-50%, 10px); }
+    to   { opacity: 1; transform: translate(-50%, 0); }
+  }
+</style>
+</head>
+<body>
+<canvas id="scene"></canvas>
+<div class="hint">移动鼠标扰动 · 点击爆裂</div>
+
+<script>
+(() => {
+  'use strict';
+
+  const TAU = Math.PI * 2;
+  const canvas = document.getElementById('scene');
+  const ctx = canvas.getContext('2d', { alpha: false });
+
+  let W = 0, H = 0, DPR = 1, S = 1, CX = 0, CY = 0;
+  let particles = [];
+  let sparkles = [];
+  let bursts = [];
+  const mouse = { x: -9999, y: -9999, active: false };
+  let lastNow = performance.now();
+
+  /* ---------------- 预渲染光点精灵（避免逐帧 shadowBlur 掉帧） ---------------- */
+  const spriteCache = new Map();
+  function getSprite(hue) {
+    const key = ((Math.round(hue) % 360) + 360) % 360;
+    if (spriteCache.has(key)) return spriteCache.get(key);
+
+    const size = 64;
+    const c = document.createElement('canvas');
+    c.width = c.height = size;
+    const g = c.getContext('2d');
+    const grd = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+    grd.addColorStop(0,    `hsla(${key}, 100%, 78%, 1)`);
+    grd.addColorStop(0.28, `hsla(${key}, 100%, 62%, .62)`);
+    grd.addColorStop(0.62, `hsla(${key}, 100%, 52%, .18)`);
+    grd.addColorStop(1,    `hsla(${key}, 100%, 50%, 0)`);
+    g.fillStyle = grd;
+    g.fillRect(0, 0, size, size);
+
+    spriteCache.set(key, c);
+    return c;
+  }
+
+  /* ---------------- 爱心参数方程 ---------------- */
+  function heartPoint(t) {
+    return {
+      x: 16 * Math.pow(Math.sin(t), 3),
+      y: 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)
+    };
+  }
+
+  /* ---------------- 自适应尺寸 ---------------- */
+  function resize() {
+    W = window.innerWidth;
+    H = window.innerHeight;
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+
+    canvas.width = Math.round(W * DPR);
+    canvas.height = Math.round(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+    S = Math.min(W, H) / 34;          // 爱心缩放比例
+    CX = W / 2;
+    CY = H / 2 - 5 * S;              // 让爱心视觉居中
+
+    buildParticles();
+    spawnSparkles(Math.round(Math.max(40, Math.min(130, (W * H) / 12000))));
+  }
+
+  /* ---------------- 构建爱心粒子 ---------------- */
+  function buildParticles() {
+    particles = [];
+    const count = Math.max(1400, Math.min(3800, Math.round((W * H) / 520)));
+    const outlineCount = Math.round(count * 0.42);
+    const spread = Math.max(W, H) * 0.9;
+
+    for (let i = 0; i < count; i++) {
+      const isOutline = i < outlineCount;
+      const t = Math.random() * TAU;
+      const o = heartPoint(t);
+
+      let ux, uy;
+      if (isOutline) {
+        const jr = (Math.random() - 0.5) * 0.35;
+        ux = o.x + jr;
+        uy = o.y + jr;
+      } else {
+        const r = 0.14 + 0.86 * Math.pow(Math.random(), 0.62);
+        ux = o.x * r + (Math.random() - 0.5) * 0.8;
+        uy = o.y * r + (Math.random() - 0.5) * 0.8;
+      }
+
+      const tx = CX + ux * S;
+      const ty = CY - uy * S;
+
+      // 入场：从画面四周飞入
+      const a = Math.random() * TAU;
+      const d = spread * (0.25 + Math.random() * 0.85);
+      const x = CX + Math.cos(a) * d;
+      const y = CY + Math.sin(a) * d;
+      const dx = tx - x, dy = ty - y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const sp = 2 + Math.random() * 8;
+
+      particles.push({
+        x, y, tx, ty,
+        vx: (dx / dist) * sp,
+        vy: (dy / dist) * sp,
+        hue: isOutline ? 336 + Math.random() * 46 : 330 + Math.random() * 58,
+        size: isOutline ? 0.9 + Math.random() * 1.15 : 0.42 + Math.random() * 0.8,
+        phase: Math.random() * TAU,
+        alpha: 0.5 + Math.random() * 0.5
+      });
+    }
+  }
+
+  /* ---------------- 星尘 ---------------- */
+  function spawnSparkles(n) {
+    sparkles = [];
+    for (let i = 0; i < n; i++) {
+      sparkles.push({
+        x: Math.random() * W,
+        y: Math.random() * H,
+        vx: (Math.random() - 0.5) * 0.18,
+        vy: -(0.1 + Math.random() * 0.5),
+        size: 0.4 + Math.random() * 1.1,
+        hue: 300 + Math.random() * 95,
+        phase: Math.random() * TAU
+      });
+    }
+  }
+
+  /* ---------------- 点击爆裂 ---------------- */
+  function burst(x, y) {
+    const n = 52;
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * TAU;
+      const sp = 1.2 + Math.random() * 6.5;
+      bursts.push({
+        x, y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp,
+        size: 0.6 + Math.random() * 1.7,
+        hue: 315 + Math.random() * 75,
+        life: 1
+      });
+    }
+    if (bursts.length > 900) bursts.splice(0, bursts.length - 900);
+  }
+
+  /* ---------------- 心跳节奏 ---------------- */
+  function heartbeat(t) {
+    const c = t % 1.35;
+    const a = Math.exp(-Math.pow((c - 0.08) / 0.11, 2));
+    const b = Math.exp(-Math.pow((c - 0.34) / 0.13, 2)) * 0.62;
+    return a + b;
+  }
+
+  /* ---------------- 主循环 ---------------- */
+  function frame(now) {
+    const t = now / 1000;
+    const dt = Math.min(2.2, (now - lastNow) / 16.6667);
+    lastNow = now;
+
+    // 拖尾
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = 'rgba(5, 0, 10, 0.24)';
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.globalCompositeOperation = 'lighter';
+
+    // 爱心背后的柔光
+    const coreR = 17 * S;
+    const core = ctx.createRadialGradient(CX, CY - 2 * S, 0, CX, CY - 2 * S, coreR);
+    core.addColorStop(0, 'hsla(338, 100%, 55%, .085)');
+    core.addColorStop(1, 'hsla(338, 100%, 50%, 0)');
+    ctx.fillStyle = core;
+    ctx.fillRect(CX - coreR, CY - 2 * S - coreR, coreR * 2, coreR * 2);
+
+    // 星尘
+    for (const s of sparkles) {
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      if (s.y < -24) { s.y = H + 24; s.x = Math.random() * W; }
+      if (s.x < -24) s.x = W + 24;
+      if (s.x > W + 24) s.x = -24;
+
+      const twinkle = 0.25 + 0.75 * Math.abs(Math.sin(t * 1.6 + s.phase));
+      const r = s.size * 3.2;
+      ctx.globalAlpha = twinkle * 0.7;
+      ctx.drawImage(getSprite(s.hue), s.x - r, s.y - r, r * 2, r * 2);
+    }
+
+    // 心跳缩放 + 轻微摇摆
+    const hb = heartbeat(t);
+    const scale = 1 + 0.055 * hb + 0.01 * Math.sin(t * 0.9);
+    const sway = Math.sin(t * 0.45) * 0.03;
+    const cosA = Math.cos(sway), sinA = Math.sin(sway);
+
+    // 爱心粒子：回归弹簧 + 鼠标排斥
+    for (const p of particles) {
+      p.vx += (p.tx - p.x) * 0.013 * dt;
+      p.vy += (p.ty - p.y) * 0.013 * dt;
+
+      if (mouse.active) {
+        const dx = p.x - mouse.x;
+        const dy = p.y - mouse.y;
+        const R = 110;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < R * R) {
+          const d = Math.sqrt(d2) || 1;
+          const f = (1 - d / R) * 2.4 * dt;
+          p.vx += (dx / d) * f;
+          p.vy += (dy / d) * f;
+        }
+      }
+
+      const damp = Math.pow(0.93, dt);
+      p.vx *= damp;
+      p.vy *= damp;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+
+      const rx = (p.x - CX) * scale;
+      const ry = (p.y - CY) * scale;
+      const sx = CX + rx * cosA - ry * sinA + Math.sin(t * 2.1 + p.phase) * 0.9;
+      const sy = CY + rx * sinA + ry * cosA + Math.cos(t * 1.7 + p.phase) * 0.9;
+
+      const r = p.size * (3.6 + hb * 0.9);
+      ctx.globalAlpha = p.alpha;
+      ctx.drawImage(getSprite(p.hue), sx - r, sy - r, r * 2, r * 2);
+    }
+
+    // 爆裂粒子
+    for (let i = bursts.length - 1; i >= 0; i--) {
+      const b = bursts[i];
+      b.vx *= Math.pow(0.965, dt);
+      b.vy = b.vy * Math.pow(0.965, dt) + 0.05 * dt;
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      b.life -= 0.014 * dt;
+
+      if (b.life <= 0) { bursts.splice(i, 1); continue; }
+
+      const r = b.size * 3.4 * (0.5 + b.life * 0.5);
+      ctx.globalAlpha = Math.pow(b.life, 1.4) * 0.95;
+      ctx.drawImage(getSprite(b.hue), b.x - r, b.y - r, r * 2, r * 2);
+    }
+
+    // 鼠标光晕
+    if (mouse.active) {
+      const R = 130;
+      const g = ctx.createRadialGradient(mouse.x, mouse.y, 0, mouse.x, mouse.y, R);
+      g.addColorStop(0, 'hsla(335, 100%, 65%, .10)');
+      g.addColorStop(1, 'hsla(335, 100%, 60%, 0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(mouse.x - R, mouse.y - R, R * 2, R * 2);
+    }
+
+    ctx.globalAlpha = 1;
+    requestAnimationFrame(frame);
+  }
+
+  /* ---------------- 事件 ---------------- */
+  window.addEventListener('resize', resize);
+  window.addEventListener('pointermove', (e) => {
+    mouse.x = e.clientX;
+    mouse.y = e.clientY;
+    mouse.active = true;
+  });
+  document.documentElement.addEventListener('pointerleave', () => {
+    mouse.active = false;
+    mouse.x = mouse.y = -9999;
+  });
+  window.addEventListener('pointerdown', (e) => {
+    mouse.x = e.clientX;
+    mouse.y = e.clientY;
+    mouse.active = true;
+    burst(e.clientX, e.clientY);
+  });
+
+  /* ---------------- 启动 ---------------- */
+  resize();
+  requestAnimationFrame((now) => { lastNow = now; frame(now); });
+})();
+</script>
+</body>
+</html>
